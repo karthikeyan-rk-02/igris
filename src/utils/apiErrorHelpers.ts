@@ -48,7 +48,14 @@ export function parseNonStreamChatError(params: {
     }
   }
 
-  if (parsedMessage) {
+  if (
+    parsedMessage &&
+    !(
+      (status === 404 || status === 405) &&
+      code !== 'MODEL_NOT_FOUND' &&
+      (code === 'NOT_FOUND' || /page could not be found|api endpoint not found/i.test(parsedMessage))
+    )
+  ) {
     return { code, message: parsedMessage, retryable };
   }
 
@@ -63,7 +70,7 @@ export function parseNonStreamChatError(params: {
   if (status === 404 || status === 405) {
     return {
       code,
-      message: `The chat backend endpoint (/api/chat) was not available (HTTP ${status}). Make sure the full-stack server is running and reload the page.`,
+      message: `The chat backend endpoint (/api/chat) was not found (HTTP ${status}). Make sure the backend API routes are deployed and reload the page.`,
       retryable: false,
     };
   }
@@ -116,4 +123,26 @@ export function extractSseDataLines(chunk: string): string[] {
     .filter((line) => line.startsWith('data:'))
     .map((line) => line.slice(5).trim())
     .filter(Boolean);
+}
+
+/**
+ * Resolves an API endpoint path against an optional configured backend base URL.
+ * Defaults to same-origin relative URLs (/api/*) and ignores non-http(s) values.
+ */
+export function resolveApiUrl(endpointPath: string, configuredBaseUrl?: string): string {
+  const normalizedPath = endpointPath.startsWith('/') ? endpointPath : `/${endpointPath}`;
+  const rawBase = (configuredBaseUrl ?? '').trim().replace(/\/+$/, '');
+  if (!rawBase) {
+    return normalizedPath;
+  }
+  try {
+    const parsed = new URL(rawBase);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return normalizedPath;
+    }
+    const cleanBase = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
+    return `${cleanBase}${normalizedPath}`;
+  } catch {
+    return normalizedPath;
+  }
 }

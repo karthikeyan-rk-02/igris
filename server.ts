@@ -3,7 +3,6 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { createServer as createViteServer } from 'vite';
 import {
   CHAT_LIMITS,
   DEFAULT_PUBLIC_MODEL,
@@ -410,6 +409,7 @@ async function startServer(): Promise<void> {
 
   if (!IS_PROD) {
     const enableHmr = process.env.ENABLE_HMR === 'true';
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
@@ -440,7 +440,11 @@ async function startServer(): Promise<void> {
       })
     );
 
-    app.get('*', (_req, res) => {
+    app.get('*', (req, res) => {
+      if (req.path.startsWith('/api/')) {
+        res.status(404).json({ code: 'NOT_FOUND', message: 'API endpoint not found.' });
+        return;
+      }
       res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.resolve(distDir, 'index.html'));
     });

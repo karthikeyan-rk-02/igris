@@ -6,11 +6,18 @@ import type {
   ModelsApiResponse,
   PublicModelId,
 } from '../types/chat.ts';
-import { extractSseDataLines, parseNonStreamChatError } from '../utils/apiErrorHelpers.ts';
+import {
+  extractSseDataLines,
+  parseNonStreamChatError,
+  resolveApiUrl,
+} from '../utils/apiErrorHelpers.ts';
+
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL as string | undefined;
 
 export async function fetchAvailableModels(): Promise<ModelsApiResponse> {
-  const response = await fetch('/api/models', {
+  const response = await fetch(resolveApiUrl('/api/models', API_BASE_URL), {
     method: 'GET',
+    credentials: 'same-origin',
     headers: { Accept: 'application/json' },
   });
 
@@ -34,7 +41,7 @@ export async function streamChatCompletion({
   signal,
   onEvent,
 }: StreamChatParams): Promise<void> {
-  const response = await fetch('/api/chat', {
+  const response = await fetch(resolveApiUrl('/api/chat', API_BASE_URL), {
     method: 'POST',
     credentials: 'same-origin',
     headers: {
@@ -143,8 +150,9 @@ export async function requestImageGeneration(
   | { ok: true; data: ImageGenerateResponse }
   | { ok: false; code: string; message: string; retryable: boolean }
 > {
-  const response = await fetch('/api/generate-image', {
+  const response = await fetch(resolveApiUrl('/api/generate-image', API_BASE_URL), {
     method: 'POST',
+    credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ prompt, aspectRatio }),
     signal,
@@ -177,8 +185,9 @@ export async function requestImageGeneration(
 
 export async function generateConversationTitle(prompt: string): Promise<string | null> {
   try {
-    const response = await fetch('/api/title', {
+    const response = await fetch(resolveApiUrl('/api/title', API_BASE_URL), {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ prompt }),
     });

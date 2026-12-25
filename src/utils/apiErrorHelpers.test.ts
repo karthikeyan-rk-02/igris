@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { extractSseDataLines, parseNonStreamChatError } from './apiErrorHelpers.ts';
+import {
+  extractSseDataLines,
+  parseNonStreamChatError,
+  resolveApiUrl,
+} from './apiErrorHelpers.ts';
 
 test('parseNonStreamChatError reads standard and nested JSON errors', () => {
   const std = parseNonStreamChatError({
@@ -45,6 +49,26 @@ test('parseNonStreamChatError explains HTML, auth, 404, 413, and gateway timeout
   });
   assert.match(notFound.message, /\/api\/chat/);
 
+  const hostNotFoundJson = parseNonStreamChatError({
+    status: 404,
+    contentType: 'application/json',
+    rawBody: JSON.stringify({ code: 'NOT_FOUND', message: 'The page could not be found.' }),
+  });
+  assert.match(hostNotFoundJson.message, /\/api\/chat/);
+  assert.equal(hostNotFoundJson.retryable, false);
+
+  const modelNotFound = parseNonStreamChatError({
+    status: 404,
+    contentType: 'application/json',
+    rawBody: JSON.stringify({
+      code: 'MODEL_NOT_FOUND',
+      message: 'The selected IGRIS model is temporarily unavailable.',
+      retryable: false,
+    }),
+  });
+  assert.equal(modelNotFound.code, 'MODEL_NOT_FOUND');
+  assert.match(modelNotFound.message, /model is temporarily unavailable/i);
+
   const timeout = parseNonStreamChatError({
     status: 504,
     contentType: 'text/html',
@@ -58,3 +82,13 @@ test('extractSseDataLines handles CRLF, LF, comments, and ignores empty lines', 
   const lines = extractSseDataLines(': keepalive\r\ndata: {"type":"delta","text":"hi"}\r\n');
   assert.deepEqual(lines, ['{"type":"delta","text":"hi"}']);
 });
+
+test('resolveApiUrl defaults to relative paths and ignores unsafe schemes', () => {
+  assert.equal(resolveApiUrl('/api/chat'), '/api/chat');
+  assert.equal(resolveApiUrl('api/chat', '   '), '/api/chat');
+  assert.equal(resolveApiUrl('/api/chat', 'https://api.example.com/'), 'https://api.example.com/api/chat');
+  assert.equal(resolveApiUrl('/api/chat', 'https://api.example.com'), 'https://api.example.com/api/chat');
+  assert.equal(resolveApiUrl('/api/chat', 'javascript:alert(1)'), '/api/chat');
+  assert.equal(resolveApiUrl('/api/chat', 'not-a-url'), '/api/chat');
+});
+

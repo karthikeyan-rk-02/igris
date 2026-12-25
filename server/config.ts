@@ -24,15 +24,22 @@ export const DEFAULT_PUBLIC_MODEL: PublicModelId = 'recommended';
  * Central server-side mapping between IGRIS public model labels and internal
  * backend model IDs. Configurable via environment variables.
  */
-const INTERNAL_MODEL_MAP: Record<PublicModelId, string> = {
-  recommended:
+export function resolveInternalModelId(publicModel: PublicModelId): string {
+  if (publicModel === 'reasoning') {
+    return process.env.REASONING_MODEL?.trim() || 'gemini-helium';
+  }
+  return (
     process.env.RECOMMENDED_MODEL?.trim() ||
     process.env.GEMINI_MODEL?.trim() ||
-    'gemini-3.5-flash-lite',
-  reasoning: process.env.REASONING_MODEL?.trim() || 'gemini-helium',
-};
+    'gemini-3.5-flash-lite'
+  );
+}
 
-export const TITLE_MODEL_ID = INTERNAL_MODEL_MAP.recommended;
+export function resolveTitleModelId(): string {
+  return resolveInternalModelId('recommended');
+}
+
+export const TITLE_MODEL_ID = resolveTitleModelId();
 
 export function resolveImageGenerationModel(): string {
   return process.env.IMAGE_GENERATION_MODEL?.trim() || 'gemini-3.1-flash-image';
@@ -60,10 +67,6 @@ export function normalizePublicModelId(raw?: string): PublicModelId {
   // Gracefully map any legacy saved conversation model strings
   if (raw === 'gemini-helium') return 'reasoning';
   return DEFAULT_PUBLIC_MODEL;
-}
-
-export function resolveInternalModelId(publicModel: PublicModelId): string {
-  return INTERNAL_MODEL_MAP[publicModel] ?? INTERNAL_MODEL_MAP[DEFAULT_PUBLIC_MODEL];
 }
 
 export function isImageGenerationEnabled(): boolean {
