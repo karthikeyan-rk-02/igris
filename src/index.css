@@ -1,0 +1,455 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Semantic surface tokens for Dark (default), Midnight, and Light themes */
+:root {
+  --bg-main: #f8fafc;
+  --bg-sidebar: #f1f5f9;
+  --bg-secondary: #eef2f7;
+  --bg-card: #ffffff;
+  --bg-elevated: #f8fafc;
+  --bg-user-msg: #e2e8f0;
+  --border-color: #cbd5e1;
+  --border-subtle: rgba(15, 23, 42, 0.08);
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --accent-blue: #2563eb;
+  --accent-electric: #3b82f6;
+  --accent-light: #1d4ed8;
+  --accent-crimson: #dc2626;
+  --accent-crimson-deep: #991b1b;
+  --code-bg: #0b1120;
+  --code-header: #111b30;
+  --code-text: #e2e8f0;
+  --scrollbar-thumb: rgba(100, 116, 139, 0.32);
+  --shadow-glow-blue: rgba(37, 99, 235, 0.12);
+  --shadow-glow-crimson: rgba(220, 38, 38, 0.1);
+}
+
+.dark {
+  --bg-main: #080d1a;
+  --bg-sidebar: #090f1d;
+  --bg-secondary: #0d1425;
+  --bg-card: #111b30;
+  --bg-elevated: #162238;
+  --bg-user-msg: #162238;
+  --border-color: #243148;
+  --border-subtle: rgba(241, 245, 249, 0.07);
+  --text-primary: #f1f5f9;
+  --text-secondary: #94a3b8;
+  --text-muted: #6b7d97;
+  --accent-blue: #2563eb;
+  --accent-electric: #3b82f6;
+  --accent-light: #60a5fa;
+  --accent-crimson: #dc2626;
+  --accent-crimson-deep: #7f1d1d;
+  --code-bg: #060a14;
+  --code-header: #0d1425;
+  --code-text: #e2e8f0;
+  --scrollbar-thumb: rgba(148, 163, 184, 0.2);
+  --shadow-glow-blue: rgba(59, 130, 246, 0.16);
+  --shadow-glow-crimson: rgba(220, 38, 38, 0.12);
+}
+
+.dark.theme-midnight {
+  --bg-main: #04070f;
+  --bg-sidebar: #060a14;
+  --bg-secondary: #090f1d;
+  --bg-card: #0d1526;
+  --bg-elevated: #121c33;
+  --bg-user-msg: #121c33;
+  --border-color: #1c283d;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    overflow: hidden;
+  }
+
+  body {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    background-color: var(--bg-main);
+    color: var(--text-primary);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    overscroll-behavior-y: none;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: 'Manrope', 'Inter', system-ui, -apple-system, sans-serif;
+    letter-spacing: -0.015em;
+  }
+
+  code,
+  pre,
+  kbd {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+}
+
+.font-display {
+  font-family: 'Manrope', 'Inter', system-ui, -apple-system, sans-serif;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom subtle scrollbars */
+.igris-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.igris-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.igris-scroll::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+  border-radius: 9999px;
+}
+
+.igris-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(96, 165, 250, 0.36);
+}
+
+/* Restrained entrance & aura animations */
+@keyframes igris-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes igris-aura {
+  0%,
+  100% {
+    opacity: 0.38;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.6;
+    transform: scale(1.03);
+  }
+}
+
+@keyframes igris-shadow-pulse {
+  0%,
+  80%,
+  100% {
+    opacity: 0.28;
+    transform: scale(0.84);
+  }
+  40% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+}
+
+@keyframes igris-splash-bar {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.animate-igris-fade-up {
+  animation: igris-fade-up 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-igris-aura {
+  animation: igris-aura 7s ease-in-out infinite;
+}
+
+.animate-igris-dot-1 {
+  animation: igris-shadow-pulse 1.3s ease-in-out infinite;
+}
+
+.animate-igris-dot-2 {
+  animation: igris-shadow-pulse 1.3s ease-in-out 0.18s infinite;
+}
+
+.animate-igris-dot-3 {
+  animation: igris-shadow-pulse 1.3s ease-in-out 0.36s infinite;
+}
+
+.animate-igris-splash-bar {
+  animation: igris-splash-bar 1.2s ease-in-out infinite;
+}
+
+.reduced-motion *,
+.reduced-motion *::before,
+.reduced-motion *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Safe area padding helpers for mobile PWAs */
+.pb-safe {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top);
+}
+
+/* Seamless edge blend for dark-mode hero portrait & monolith backdrop */
+.dark .igris-hero-blend {
+  -webkit-mask-image: radial-gradient(ellipse 68% 72% at 50% 42%, #000 40%, rgba(0, 0, 0, 0.52) 66%, transparent 94%);
+  mask-image: radial-gradient(ellipse 68% 72% at 50% 42%, #000 40%, rgba(0, 0, 0, 0.52) 66%, transparent 94%);
+  mix-blend-mode: lighten;
+}
+
+.igris-bg-mask {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 18%, #000 72%, transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 18%, #000 72%, transparent 100%);
+}
+
+/* Markdown prose styles tuned for comfortable Inter readability */
+.igris-prose {
+  color: var(--text-primary);
+  font-size: 0.9375rem;
+  line-height: 1.72;
+  letter-spacing: -0.006em;
+  word-wrap: break-word;
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 640px) {
+  .igris-prose {
+    font-size: 0.96875rem;
+  }
+}
+
+.igris-prose > *:first-child {
+  margin-top: 0;
+}
+
+.igris-prose > *:last-child {
+  margin-bottom: 0;
+}
+
+.igris-prose p {
+  margin: 0.8rem 0;
+}
+
+.igris-prose h1,
+.igris-prose h2,
+.igris-prose h3,
+.igris-prose h4 {
+  font-family: 'Manrope', 'Inter', system-ui, sans-serif;
+  color: var(--text-primary);
+  font-weight: 600;
+  line-height: 1.32;
+  letter-spacing: -0.018em;
+  margin-top: 1.5rem;
+  margin-bottom: 0.6rem;
+}
+
+.igris-prose h1 {
+  font-size: 1.4rem;
+}
+
+.igris-prose h2 {
+  font-size: 1.18rem;
+  padding-bottom: 0.35rem;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.igris-prose h3 {
+  font-size: 1.03rem;
+}
+
+.igris-prose ul,
+.igris-prose ol {
+  margin: 0.7rem 0;
+  padding-left: 1.45rem;
+}
+
+.igris-prose ul {
+  list-style-type: disc;
+}
+
+.igris-prose ol {
+  list-style-type: decimal;
+}
+
+.igris-prose li {
+  margin: 0.3rem 0;
+}
+
+.igris-prose li > p {
+  margin: 0.25rem 0;
+}
+
+.igris-prose strong {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.igris-prose blockquote {
+  margin: 0.95rem 0;
+  padding: 0.75rem 1rem;
+  background-color: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 0.75rem;
+  color: var(--text-secondary);
+}
+
+.igris-prose a {
+  color: var(--accent-light);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.igris-prose a:hover {
+  color: var(--accent-electric);
+}
+
+.igris-prose hr {
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  margin: 1.35rem 0;
+}
+
+.igris-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1rem 0;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.igris-prose thead {
+  background-color: var(--bg-secondary);
+}
+
+.igris-prose th,
+.igris-prose td {
+  border: 1px solid var(--border-color);
+  padding: 0.6rem 0.8rem;
+  text-align: left;
+  vertical-align: top;
+}
+
+.igris-prose th {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.igris-prose code:not(pre code) {
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-color);
+  border-radius: 0.375rem;
+  padding: 0.12rem 0.38rem;
+  font-size: 0.84em;
+  color: var(--accent-light);
+}
+
+.igris-prose pre {
+  margin: 0;
+  background: transparent;
+}
+
+.igris-prose pre code {
+  display: block;
+  overflow-x: auto;
+  padding: 1rem 1.1rem;
+  font-size: 0.84rem;
+  line-height: 1.65;
+  color: var(--code-text);
+  background: transparent;
+}
+
+/* Crisp dark syntax highlighting theme */
+.hljs-comment,
+.hljs-quote {
+  color: #64748b;
+  font-style: italic;
+}
+
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-subst {
+  color: #60a5fa;
+}
+
+.hljs-number,
+.hljs-literal,
+.hljs-variable,
+.hljs-template-variable,
+.hljs-tag .hljs-attr {
+  color: #f87171;
+}
+
+.hljs-string,
+.hljs-doctag {
+  color: #86efac;
+}
+
+.hljs-title,
+.hljs-section,
+.hljs-selector-id {
+  color: #93c5fd;
+  font-weight: 600;
+}
+
+.hljs-type,
+.hljs-class .hljs-title,
+.hljs-built_in,
+.hljs-builtin-name {
+  color: #fbbf24;
+}
+
+.hljs-attribute,
+.hljs-name,
+.hljs-tag,
+.hljs-regexp {
+  color: #fca5a5;
+}
+
+.hljs-symbol,
+.hljs-bullet,
+.hljs-link {
+  color: #67e8f9;
+}
+
+.hljs-meta {
+  color: #94a3b8;
+}
+
+.hljs-emphasis {
+  font-style: italic;
+}
+
+.hljs-strong {
+  font-weight: 700;
+}

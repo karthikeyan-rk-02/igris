@@ -1,0 +1,32 @@
+rules_version = '2';
+
+// Reference Firebase Storage Security Rules for IGRIS profile pictures.
+// Paste and publish these in Firebase Console (project: igris-4268b)
+// under Storage → Rules after enabling Firebase Storage.
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isOwner(userId) {
+      return request.auth != null && request.auth.uid == userId;
+    }
+
+    function isValidProfileImage() {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|png|webp)');
+    }
+
+    // Only the owning authenticated user can read, upload, replace, or delete
+    // their own profile avatar images.
+    match /users/{userId}/avatar/{fileName} {
+      allow read: if isOwner(userId);
+      allow create, update: if isOwner(userId) && isValidProfileImage();
+      allow delete: if isOwner(userId);
+    }
+
+    // Deny access to all other paths by default
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

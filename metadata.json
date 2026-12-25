@@ -1,0 +1,6 @@
+{
+  "name": "IGRIS — The Shadow Commander",
+  "description": "A ChatGPT-inspired AI assistant powered by Google Gemini with a dark crimson-knight aesthetic and full Progressive Web App support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

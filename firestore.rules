@@ -1,0 +1,45 @@
+rules_version = '2';
+
+// Reference Firestore Security Rules matching IGRIS's data model.
+// Review and ensure your published rules in Firebase Console (project: igris-4268b)
+// enforce strict UID isolation like the rules below.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isOwner(userId) {
+      return request.auth != null && request.auth.uid == userId;
+    }
+
+    match /users/{userId} {
+      allow read, delete: if isOwner(userId);
+      allow create, update: if isOwner(userId)
+        && (!('photoURL' in request.resource.data)
+          || (request.resource.data.photoURL is string && request.resource.data.photoURL.size() <= 2048))
+        && (!('photoStoragePath' in request.resource.data)
+          || (request.resource.data.photoStoragePath is string && request.resource.data.photoStoragePath.size() <= 512))
+        && (!('avatarCleared' in request.resource.data)
+          || request.resource.data.avatarCleared is bool);
+
+      match /conversations/{conversationId} {
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && request.resource.data.userId == userId
+          && request.resource.data.title is string
+          && request.resource.data.title.size() <= 200;
+
+        match /messages/{messageId} {
+          allow read, delete: if isOwner(userId);
+          allow create, update: if isOwner(userId)
+            && request.resource.data.userId == userId
+            && request.resource.data.role in ['user', 'assistant']
+            && request.resource.data.content is string
+            && request.resource.data.content.size() <= 100000;
+        }
+      }
+    }
+
+    // Deny everything else by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
