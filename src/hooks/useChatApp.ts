@@ -7,6 +7,7 @@ import {
   requestImageGeneration,
   streamChatCompletion,
 } from '../services/api.ts';
+import { auth } from '../services/firebase.ts';
 import {
   clearAllConversationsFromCloud,
   deleteConversationFromCloud,
@@ -82,10 +83,16 @@ export function useChatApp(isOnline: boolean, user: User | null) {
   const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null);
   const [offlineNotice, setOfflineNotice] = useState<string | null>(null);
 
+  const [convReadyTick, setConvReadyTick] = useState(0);
+
   const abortControllerRef = useRef<AbortController | null>(null);
   const isStreamingRef = useRef(false);
   isStreamingRef.current = isStreaming;
+  const streamingMessageIdRef = useRef<string | null>(null);
+  streamingMessageIdRef.current = streamingMessageId;
   const restoredForUidRef = useRef<string | null>(null);
+  const pendingConvCreatesRef = useRef<Set<string>>(new Set());
+  const syncErrorSourceRef = useRef<'list' | 'messages' | 'write' | null>(null);
   const conversationsRef = useRef<Conversation[]>([]);
   conversationsRef.current = conversations;
   const messagesByConvIdRef = useRef<Record<string, Message[]>>({});
@@ -181,6 +188,8 @@ export function useChatApp(isOnline: boolean, user: User | null) {
     setImageMode(false);
     setSearchQuery('');
     setSyncError(null);
+    syncErrorSourceRef.current = null;
+    pendingConvCreatesRef.current.clear();
     restoredForUidRef.current = null;
 
     if (!uid) {
@@ -190,54 +199,85 @@ export function useChatApp(isOnline: boolean, user: User | null) {
       return;
     }
 
-    // Subscribe to the authenticated user's conversations in Cloud Firestore (cross-device sync)
+    // Wait for Firebase Auth readiness and verify UID match before subscribing
     setLoadingChats(true);
     setSyncStatus(isOnline ? 'syncing' : 'offline');
 
     let active = true;
-    const unsubscribe = subscribeConversations(
-      uid,
-      (cloudList) => {
-        if (!active) return;
-        setConversations(sortConversations(cloudList));
-        setLoadingChats(false);
-        setSyncError(null);
-        setSyncStatus(navigator.onLine ? 'synced' : 'offline');
+    let unsubscribe: (() => void) | null = null;
 
-        // Restore the latest active conversation once after login/reopen
-        if (restoredForUidRef.current !== uid) {
-          restoredForUidRef.current = uid;
-          if (cloudList.length > 0) {
-            void getUserLastActiveConversationId(uid)
-              .then((savedId) => {
-                if (!active) return;
-                const match =
-                  savedId && cloudList.some((c) => c.id === savedId)
-                    ? savedId
-                    : cloudList[0].id;
-                setActiveConversationId(match);
-                const conv = cloudList.find((c) => c.id === match);
-                if (conv) setSelectedModel(conv.model);
-              })
-              .catch(() => {
-                if (!active) return;
-                setActiveConversationId(cloudList[0].id);
-                setSelectedModel(cloudList[0].model);
-              });
-          }
-        }
-      },
-      (error) => {
-        if (!active) return;
+    void auth.authStateReady().then(() => {
+      if (!active) return;
+      if (auth.currentUser?.uid !== uid) {
         setLoadingChats(false);
         setSyncStatus('error');
-        setSyncError(formatFirestoreError(error));
+        syncErrorSourceRef.current = 'list';
+        setSyncError(
+          formatFirestoreError({
+            code: 'permission-denied',
+            operation: 'list',
+            path: `users/${uid}/conversations`,
+            expectedUid: uid,
+            authUid: auth.currentUser?.uid ?? null,
+          })
+        );
+        return;
       }
-    );
+
+      unsubscribe = subscribeConversations(
+        uid,
+        (cloudList) => {
+          if (!active) return;
+          setConversations(sortConversations(cloudList));
+          setLoadingChats(false);
+          if (syncErrorSourceRef.current === 'list') {
+            syncErrorSourceRef.current = null;
+            setSyncError(null);
+          }
+          setSyncStatus(
+            syncErrorSourceRef.current === 'write'
+              ? 'error'
+              : navigator.onLine
+                ? 'synced'
+                : 'offline'
+          );
+
+          // Restore the latest active conversation once after login/reopen
+          if (restoredForUidRef.current !== uid) {
+            restoredForUidRef.current = uid;
+            if (cloudList.length > 0) {
+              void getUserLastActiveConversationId(uid)
+                .then((savedId) => {
+                  if (!active) return;
+                  const match =
+                    savedId && cloudList.some((c) => c.id === savedId)
+                      ? savedId
+                      : cloudList[0].id;
+                  setActiveConversationId(match);
+                  const conv = cloudList.find((c) => c.id === match);
+                  if (conv) setSelectedModel(conv.model);
+                })
+                .catch(() => {
+                  if (!active) return;
+                  setActiveConversationId(cloudList[0].id);
+                  setSelectedModel(cloudList[0].model);
+                });
+            }
+          }
+        },
+        (error) => {
+          if (!active) return;
+          setLoadingChats(false);
+          setSyncStatus('error');
+          syncErrorSourceRef.current = 'list';
+          setSyncError(formatFirestoreError(error));
+        }
+      );
+    });
 
     return () => {
       active = false;
-      unsubscribe();
+      unsubscribe?.();
     };
   }, [uid]);
 
@@ -248,45 +288,64 @@ export function useChatApp(isOnline: boolean, user: User | null) {
       return;
     }
 
+    // Hold off subscribing to messages while the parent conversation doc is being created
+    if (pendingConvCreatesRef.current.has(activeConversationId)) {
+      setLoadingMessages(false);
+      return;
+    }
+
     let active = true;
+    let unsubscribe: (() => void) | null = null;
     setLoadingMessages((messagesByConvIdRef.current[activeConversationId]?.length ?? 0) === 0);
 
-    const unsubscribe = subscribeConversationMessages(
-      uid,
-      activeConversationId,
-      (cloudMessages) => {
-        if (!active) return;
-        setLoadingMessages(false);
-        setSyncError(null);
-        setMessagesByConvId((prev) => {
-          const existing = prev[activeConversationId] ?? [];
-          // Avoid overwriting live streaming tokens before final cloud write finishes
-          if (isStreamingRef.current) {
-            const streamingMsg = existing.find((m) => m.id === streamingMessageId);
-            const merged = mergeUniqueMessages(
-              cloudMessages,
-              streamingMsg ? [streamingMsg] : []
-            );
-            return { ...prev, [activeConversationId]: merged };
+    void auth.authStateReady().then(() => {
+      if (!active || auth.currentUser?.uid !== uid) return;
+      if (pendingConvCreatesRef.current.has(activeConversationId)) return;
+
+      unsubscribe = subscribeConversationMessages(
+        uid,
+        activeConversationId,
+        (cloudMessages) => {
+          if (!active) return;
+          setLoadingMessages(false);
+          if (syncErrorSourceRef.current === 'messages') {
+            syncErrorSourceRef.current = null;
+            setSyncError(null);
           }
-          // Deduplicate strictly by message ID and sort chronologically
-          const deduped = mergeUniqueMessages([], cloudMessages);
-          return { ...prev, [activeConversationId]: deduped };
-        });
-      },
-      (error) => {
-        if (!active) return;
-        setLoadingMessages(false);
-        setSyncStatus('error');
-        setSyncError(formatFirestoreError(error));
-      }
-    );
+          setMessagesByConvId((prev) => {
+            const existing = prev[activeConversationId] ?? [];
+            // Avoid overwriting live streaming tokens before final cloud write finishes
+            if (isStreamingRef.current) {
+              const currentStreamId = streamingMessageIdRef.current;
+              const streamingMsg = currentStreamId
+                ? existing.find((m) => m.id === currentStreamId)
+                : undefined;
+              const merged = mergeUniqueMessages(
+                cloudMessages,
+                streamingMsg ? [streamingMsg] : []
+              );
+              return { ...prev, [activeConversationId]: merged };
+            }
+            // Deduplicate strictly by message ID and sort chronologically
+            const deduped = mergeUniqueMessages([], cloudMessages);
+            return { ...prev, [activeConversationId]: deduped };
+          });
+        },
+        (error) => {
+          if (!active) return;
+          setLoadingMessages(false);
+          setSyncStatus('error');
+          syncErrorSourceRef.current = 'messages';
+          setSyncError(formatFirestoreError(error));
+        }
+      );
+    });
 
     return () => {
       active = false;
-      unsubscribe();
+      unsubscribe?.();
     };
-  }, [uid, activeConversationId, streamingMessageId]);
+  }, [uid, activeConversationId, convReadyTick]);
 
   // Load local draft whenever active conversation changes
   useEffect(() => {
@@ -335,8 +394,16 @@ export function useChatApp(isOnline: boolean, user: User | null) {
   }, [hydratedConversations, searchQuery]);
 
   const reportSyncWriteError = useCallback((error: unknown) => {
+    syncErrorSourceRef.current = 'write';
     setSyncStatus(navigator.onLine ? 'error' : 'offline');
     setSyncError(formatFirestoreError(error));
+  }, []);
+
+  const clearWriteSyncError = useCallback(() => {
+    if (syncErrorSourceRef.current === 'write') {
+      syncErrorSourceRef.current = null;
+      setSyncError(null);
+    }
   }, []);
 
   const stopGeneration = useCallback(() => {
@@ -451,7 +518,7 @@ export function useChatApp(isOnline: boolean, user: User | null) {
           await saveConversationMeta(currentUid, { ...conversation, updatedAt: now });
           await saveMessageToCloud(currentUid, conversation.id, finalMessage);
           setSyncStatus(navigator.onLine ? 'synced' : 'offline');
-          setSyncError(null);
+          clearWriteSyncError();
         } catch (err) {
           reportSyncWriteError(err);
         }
@@ -487,7 +554,7 @@ export function useChatApp(isOnline: boolean, user: User | null) {
         setStreamingMessageId(null);
       }
     },
-    [reportSyncWriteError, upsertLocalConvMeta, upsertLocalMessage]
+    [clearWriteSyncError, reportSyncWriteError, upsertLocalConvMeta, upsertLocalMessage]
   );
 
   const runAssistantStream = useCallback(
@@ -523,7 +590,7 @@ export function useChatApp(isOnline: boolean, user: User | null) {
           await saveConversationMeta(currentUid, { ...conversation, updatedAt: now });
           await saveMessageToCloud(currentUid, conversation.id, msgToSave);
           setSyncStatus(navigator.onLine ? 'synced' : 'offline');
-          setSyncError(null);
+          clearWriteSyncError();
         } catch (err) {
           reportSyncWriteError(err);
         }
@@ -587,7 +654,7 @@ export function useChatApp(isOnline: boolean, user: User | null) {
         setStreamingMessageId(null);
       }
     },
-    [reportSyncWriteError, upsertLocalConvMeta, upsertLocalMessage]
+    [clearWriteSyncError, reportSyncWriteError, upsertLocalConvMeta, upsertLocalMessage]
   );
 
   const sendMessage = useCallback(
@@ -643,6 +710,7 @@ export function useChatApp(isOnline: boolean, user: User | null) {
           updatedAt: now,
         };
         setActiveConversationId(targetConv.id);
+        pendingConvCreatesRef.current.add(targetConv.id);
         void setUserLastActiveConversationId(uid, targetConv.id).catch(() => {});
       }
 
@@ -656,9 +724,14 @@ export function useChatApp(isOnline: boolean, user: User | null) {
         await saveConversationMeta(uid, targetConv);
         await saveMessageToCloud(uid, targetConv.id, userMessage);
         setSyncStatus(navigator.onLine ? 'synced' : 'offline');
-        setSyncError(null);
+        clearWriteSyncError();
       } catch (err) {
         reportSyncWriteError(err);
+      } finally {
+        if (isFirstTurn) {
+          pendingConvCreatesRef.current.delete(targetConv.id);
+          setConvReadyTick((t) => t + 1);
+        }
       }
 
       setDraft('');
@@ -711,6 +784,7 @@ export function useChatApp(isOnline: boolean, user: User | null) {
       activeConversation,
       aspectRatio,
       attachments,
+      clearWriteSyncError,
       draft,
       draftKey,
       imageMode,
@@ -971,7 +1045,10 @@ export function useChatApp(isOnline: boolean, user: User | null) {
     loadingMessages,
     syncStatus,
     syncError,
-    dismissSyncError: () => setSyncError(null),
+    dismissSyncError: () => {
+      syncErrorSourceRef.current = null;
+      setSyncError(null);
+    },
     conversations: hydratedConversations,
     groupedConversations,
     activeConversation,

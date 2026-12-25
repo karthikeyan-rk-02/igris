@@ -166,6 +166,12 @@ async function startServer(): Promise<void> {
 
     writeSseEvent(res, { type: 'meta', model: publicModel });
 
+    const keepAliveTimer = setInterval(() => {
+      if (!clientClosed && !res.writableEnded) {
+        res.write(': keepalive\n\n');
+      }
+    }, 10_000);
+
     try {
       const ai = getGeminiClient();
       const stream = await ai.interactions.create(
@@ -185,7 +191,11 @@ async function startServer(): Promise<void> {
         if (clientClosed || res.writableEnded) {
           break;
         }
-        if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
+        if (
+          event.event_type === 'step.delta' &&
+          event.delta?.type === 'text' &&
+          event.delta?.text
+        ) {
           emittedChars += event.delta.text.length;
           writeSseEvent(res, { type: 'delta', text: event.delta.text });
         } else if (event.event_type === 'interaction.completed' && emittedChars === 0) {
@@ -229,6 +239,8 @@ async function startServer(): Promise<void> {
         retryable: info.retryable,
       });
       res.end();
+    } finally {
+      clearInterval(keepAliveTimer);
     }
   });
 

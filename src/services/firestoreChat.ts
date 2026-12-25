@@ -14,13 +14,88 @@ import {
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import type { Conversation, Message, PublicModelId } from '../types/chat.ts';
+import {
+  formatFirestoreErrorWithContext,
+  getConversationDocPath,
+  getConversationsColPath,
+  getMessageDocPath,
+  getMessagesColPath,
+  getUserDocPath,
+  validateAuthUidMatch,
+  type FirestoreOperation,
+} from '../utils/firestoreDiagnostics.ts';
 import type { UserProfileData } from '../utils/profileAvatar.ts';
-import { db } from './firebase.ts';
+import { auth, db, firebaseConfig } from './firebase.ts';
 
 const MAX_CONVERSATIONS = 100;
 const MAX_MESSAGES_PER_CONVERSATION = 300;
 // Stay comfortably under Firestore's 1 MiB per-document ceiling
 const MAX_INLINE_MEDIA_CHARS = 700_000;
+
+export interface FirestoreScopedError extends Error {
+  code?: string;
+  operation: FirestoreOperation;
+  path: string;
+  expectedUid?: string;
+  authUid?: string | null;
+}
+
+function createScopedError(
+  error: unknown,
+  operation: FirestoreOperation,
+  path: string,
+  expectedUid?: string
+): FirestoreScopedError {
+  const errObj = (error ?? {}) as { code?: string; message?: string };
+  const authUid = auth.currentUser?.uid ?? null;
+  const scoped = new Error(errObj.message || 'Firestore operation failed') as FirestoreScopedError;
+  scoped.code = errObj.code;
+  scoped.operation = operation;
+  scoped.path = path;
+  scoped.expectedUid = expectedUid;
+  scoped.authUid = authUid;
+  return scoped;
+}
+
+export function logFirestoreDiagnostic(
+  error: unknown,
+  operation: FirestoreOperation,
+  path: string,
+  expectedUid?: string
+): void {
+  const errObj = (error ?? {}) as { code?: string; message?: string };
+  const authUid = auth.currentUser?.uid ?? null;
+  if (errObj.code === 'permission-denied' || errObj.code === 'unauthenticated') {
+    console.error('[IGRIS Firestore]', {
+      code: errObj.code,
+      message: errObj.message,
+      projectId: firebaseConfig.projectId,
+      operation,
+      path,
+      authSignedIn: Boolean(authUid),
+      uidMatchesPath: Boolean(expectedUid && authUid && expectedUid === authUid),
+    });
+  }
+}
+
+async function assertAuthReadyForUid(
+  uid: string,
+  operation: FirestoreOperation,
+  path: string
+): Promise<void> {
+  await auth.authStateReady();
+  const check = validateAuthUidMatch(uid, auth.currentUser?.uid ?? null);
+  if (!check.ok) {
+    const err = createScopedError(
+      { code: check.code, message: check.message },
+      operation,
+      path,
+      uid
+    );
+    logFirestoreDiagnostic(err, operation, path, uid);
+    throw err;
+  }
+}
 
 function normalizeModel(raw: unknown): PublicModelId {
   if (raw === 'reasoning' || raw === 'gemini-helium') return 'reasoning';
@@ -225,49 +300,60 @@ function deserializeUserProfile(
  * profile picture fields (photoURL, photoStoragePath, avatarCleared).
  */
 export async function upsertUserProfile(user: User): Promise<void> {
+  const path = getUserDocPath(user.uid);
+  await assertAuthReadyForUid(user.uid, 'write', path);
   const ref = userDocRef(user.uid);
   const now = Date.now();
   const displayName =
     user.displayName || (user.email ? user.email.split('@')[0] : 'Commander');
 
-  const existing = await getDoc(ref).catch(() => null);
-  if (existing && existing.exists()) {
-    const data = existing.data() as Record<string, unknown>;
-    const patch: Record<string, unknown> = {
-      uid: user.uid,
-      email: user.email || (typeof data.email === 'string' ? data.email : ''),
-      updatedAt: now,
-    };
-    if (typeof data.displayName !== 'string' || !data.displayName.trim()) {
-      patch.displayName = displayName;
+  const existing = await getDoc(ref).catch((error) => {
+    logFirestoreDiagnostic(error, 'get', path, user.uid);
+    return null;
+  });
+  try {
+    if (existing && existing.exists()) {
+      const data = existing.data() as Record<string, unknown>;
+      const patch: Record<string, unknown> = {
+        uid: user.uid,
+        email: user.email || (typeof data.email === 'string' ? data.email : ''),
+        updatedAt: now,
+      };
+      if (typeof data.displayName !== 'string' || !data.displayName.trim()) {
+        patch.displayName = displayName;
+      }
+      // Only seed auth photoURL if user has never customized or cleared their avatar
+      if (
+        data.avatarCleared !== true &&
+        (typeof data.photoURL !== 'string' || !data.photoURL.trim()) &&
+        !data.photoStoragePath &&
+        user.photoURL
+      ) {
+        patch.photoURL = user.photoURL;
+      }
+      await setDoc(ref, patch, { merge: true });
+      return;
     }
-    // Only seed auth photoURL if user has never customized or cleared their avatar
-    if (
-      data.avatarCleared !== true &&
-      (typeof data.photoURL !== 'string' || !data.photoURL.trim()) &&
-      !data.photoStoragePath &&
-      user.photoURL
-    ) {
-      patch.photoURL = user.photoURL;
-    }
-    await setDoc(ref, patch, { merge: true });
-    return;
-  }
 
-  await setDoc(
-    ref,
-    {
-      uid: user.uid,
-      email: user.email || '',
-      displayName,
-      photoURL: user.photoURL || '',
-      photoStoragePath: '',
-      avatarCleared: false,
-      createdAt: now,
-      updatedAt: now,
-    },
-    { merge: true }
-  );
+    await setDoc(
+      ref,
+      {
+        uid: user.uid,
+        email: user.email || '',
+        displayName,
+        photoURL: user.photoURL || '',
+        photoStoragePath: '',
+        avatarCleared: false,
+        createdAt: now,
+        updatedAt: now,
+      },
+      { merge: true }
+    );
+  } catch (error) {
+    const scoped = createScopedError(error, 'write', path, user.uid);
+    logFirestoreDiagnostic(scoped, 'write', path, user.uid);
+    throw scoped;
+  }
 }
 
 export function subscribeUserProfile(
@@ -276,6 +362,15 @@ export function subscribeUserProfile(
   onUpdate: (profile: UserProfileData) => void,
   onError?: (error: unknown) => void
 ): Unsubscribe {
+  const path = getUserDocPath(uid);
+  const check = validateAuthUidMatch(uid, auth.currentUser?.uid ?? null);
+  if (!check.ok) {
+    const err = createScopedError({ code: check.code, message: check.message }, 'get', path, uid);
+    logFirestoreDiagnostic(err, 'get', path, uid);
+    onError?.(err);
+    return () => {};
+  }
+
   return onSnapshot(
     userDocRef(uid),
     (snapshot) => {
@@ -285,7 +380,9 @@ export function subscribeUserProfile(
       onUpdate(deserializeUserProfile(uid, data, fallbackUser));
     },
     (error) => {
-      onError?.(error);
+      const scoped = createScopedError(error, 'get', path, uid);
+      logFirestoreDiagnostic(scoped, 'get', path, uid);
+      onError?.(scoped);
     }
   );
 }
@@ -298,39 +395,63 @@ export async function updateUserAvatarInFirestore(
     avatarCleared: boolean;
   }
 ): Promise<void> {
-  await setDoc(
-    userDocRef(uid),
-    {
-      uid,
-      photoURL: avatar.photoURL,
-      photoStoragePath: avatar.photoStoragePath,
-      avatarCleared: avatar.avatarCleared,
-      updatedAt: Date.now(),
-    },
-    { merge: true }
-  );
+  const path = getUserDocPath(uid);
+  await assertAuthReadyForUid(uid, 'write', path);
+  try {
+    await setDoc(
+      userDocRef(uid),
+      {
+        uid,
+        photoURL: avatar.photoURL,
+        photoStoragePath: avatar.photoStoragePath,
+        avatarCleared: avatar.avatarCleared,
+        updatedAt: Date.now(),
+      },
+      { merge: true }
+    );
+  } catch (error) {
+    const scoped = createScopedError(error, 'write', path, uid);
+    logFirestoreDiagnostic(scoped, 'write', path, uid);
+    throw scoped;
+  }
 }
 
 export async function getUserLastActiveConversationId(uid: string): Promise<string | null> {
-  const snap = await getDoc(userDocRef(uid));
-  if (!snap.exists()) return null;
-  const val = snap.data()?.lastActiveConversationId;
-  return typeof val === 'string' && val ? val : null;
+  const path = getUserDocPath(uid);
+  await assertAuthReadyForUid(uid, 'get', path);
+  try {
+    const snap = await getDoc(userDocRef(uid));
+    if (!snap.exists()) return null;
+    const val = snap.data()?.lastActiveConversationId;
+    return typeof val === 'string' && val ? val : null;
+  } catch (error) {
+    const scoped = createScopedError(error, 'get', path, uid);
+    logFirestoreDiagnostic(scoped, 'get', path, uid);
+    throw scoped;
+  }
 }
 
 export async function setUserLastActiveConversationId(
   uid: string,
   conversationId: string | null
 ): Promise<void> {
-  await setDoc(
-    userDocRef(uid),
-    {
-      uid,
-      lastActiveConversationId: conversationId || '',
-      updatedAt: Date.now(),
-    },
-    { merge: true }
-  );
+  const path = getUserDocPath(uid);
+  await assertAuthReadyForUid(uid, 'write', path);
+  try {
+    await setDoc(
+      userDocRef(uid),
+      {
+        uid,
+        lastActiveConversationId: conversationId || '',
+        updatedAt: Date.now(),
+      },
+      { merge: true }
+    );
+  } catch (error) {
+    const scoped = createScopedError(error, 'write', path, uid);
+    logFirestoreDiagnostic(scoped, 'write', path, uid);
+    throw scoped;
+  }
 }
 
 export function subscribeConversations(
@@ -338,6 +459,15 @@ export function subscribeConversations(
   onUpdate: (conversations: Conversation[]) => void,
   onError: (error: unknown) => void
 ): Unsubscribe {
+  const path = getConversationsColPath(uid);
+  const check = validateAuthUidMatch(uid, auth.currentUser?.uid ?? null);
+  if (!check.ok) {
+    const err = createScopedError({ code: check.code, message: check.message }, 'list', path, uid);
+    logFirestoreDiagnostic(err, 'list', path, uid);
+    onError(err);
+    return () => {};
+  }
+
   const q = query(
     conversationsColRef(uid),
     orderBy('updatedAt', 'desc'),
@@ -360,7 +490,11 @@ export function subscribeConversations(
       });
       onUpdate(list);
     },
-    onError
+    (error) => {
+      const scoped = createScopedError(error, 'list', path, uid);
+      logFirestoreDiagnostic(scoped, 'list', path, uid);
+      onError(scoped);
+    }
   );
 }
 
@@ -370,6 +504,15 @@ export function subscribeConversationMessages(
   onUpdate: (messages: Message[]) => void,
   onError: (error: unknown) => void
 ): Unsubscribe {
+  const path = getMessagesColPath(uid, conversationId);
+  const check = validateAuthUidMatch(uid, auth.currentUser?.uid ?? null);
+  if (!check.ok) {
+    const err = createScopedError({ code: check.code, message: check.message }, 'list', path, uid);
+    logFirestoreDiagnostic(err, 'list', path, uid);
+    onError(err);
+    return () => {};
+  }
+
   const q = query(
     messagesColRef(uid, conversationId),
     orderBy('createdAt', 'asc'),
@@ -386,7 +529,11 @@ export function subscribeConversationMessages(
       const list = [...deduped.values()].sort((a, b) => a.createdAt - b.createdAt);
       onUpdate(list);
     },
-    onError
+    (error) => {
+      const scoped = createScopedError(error, 'list', path, uid);
+      logFirestoreDiagnostic(scoped, 'list', path, uid);
+      onError(scoped);
+    }
   );
 }
 
@@ -394,6 +541,8 @@ export async function saveConversationMeta(
   uid: string,
   conv: Pick<Conversation, 'id' | 'title' | 'model' | 'createdAt' | 'updatedAt' | 'isCustomTitle'>
 ): Promise<void> {
+  const path = getConversationDocPath(uid, conv.id);
+  await assertAuthReadyForUid(uid, 'write', path);
   const payload: Record<string, unknown> = {
     id: conv.id,
     userId: uid,
@@ -405,7 +554,13 @@ export async function saveConversationMeta(
   if (conv.isCustomTitle === true) {
     payload.isCustomTitle = true;
   }
-  await setDoc(conversationDocRef(uid, conv.id), payload, { merge: true });
+  try {
+    await setDoc(conversationDocRef(uid, conv.id), payload, { merge: true });
+  } catch (error) {
+    const scoped = createScopedError(error, 'write', path, uid);
+    logFirestoreDiagnostic(scoped, 'write', path, uid);
+    throw scoped;
+  }
 }
 
 export async function renameConversationInCloud(
@@ -413,11 +568,20 @@ export async function renameConversationInCloud(
   conversationId: string,
   title: string
 ): Promise<void> {
-  await updateDoc(conversationDocRef(uid, conversationId), {
-    title: title.trim(),
-    isCustomTitle: true,
-    updatedAt: Date.now(),
-  });
+  const path = getConversationDocPath(uid, conversationId);
+  await assertAuthReadyForUid(uid, 'update', path);
+  try {
+    await updateDoc(conversationDocRef(uid, conversationId), {
+      userId: uid,
+      title: title.trim(),
+      isCustomTitle: true,
+      updatedAt: Date.now(),
+    });
+  } catch (error) {
+    const scoped = createScopedError(error, 'update', path, uid);
+    logFirestoreDiagnostic(scoped, 'update', path, uid);
+    throw scoped;
+  }
 }
 
 export async function saveMessageToCloud(
@@ -425,21 +589,37 @@ export async function saveMessageToCloud(
   conversationId: string,
   message: Message
 ): Promise<void> {
+  const path = getMessageDocPath(uid, conversationId, message.id);
+  await assertAuthReadyForUid(uid, 'write', path);
   const payload = serializeMessageForFirestore(message, uid);
-  await setDoc(messageDocRef(uid, conversationId, message.id), payload, { merge: true });
+  try {
+    await setDoc(messageDocRef(uid, conversationId, message.id), payload, { merge: true });
+  } catch (error) {
+    const scoped = createScopedError(error, 'write', path, uid);
+    logFirestoreDiagnostic(scoped, 'write', path, uid);
+    throw scoped;
+  }
 }
 
 export async function deleteConversationFromCloud(
   uid: string,
   conversationId: string
 ): Promise<void> {
-  const msgSnap = await getDocs(query(messagesColRef(uid, conversationId), limit(500)));
-  const batch = writeBatch(db);
-  for (const d of msgSnap.docs) {
-    batch.delete(d.ref);
+  const path = getConversationDocPath(uid, conversationId);
+  await assertAuthReadyForUid(uid, 'delete', path);
+  try {
+    const msgSnap = await getDocs(query(messagesColRef(uid, conversationId), limit(500)));
+    const batch = writeBatch(db);
+    for (const d of msgSnap.docs) {
+      batch.delete(d.ref);
+    }
+    batch.delete(conversationDocRef(uid, conversationId));
+    await batch.commit();
+  } catch (error) {
+    const scoped = createScopedError(error, 'delete', path, uid);
+    logFirestoreDiagnostic(scoped, 'delete', path, uid);
+    throw scoped;
   }
-  batch.delete(conversationDocRef(uid, conversationId));
-  await batch.commit();
 }
 
 export async function pruneMessagesInCloud(
@@ -447,50 +627,62 @@ export async function pruneMessagesInCloud(
   conversationId: string,
   keepIds: Set<string>
 ): Promise<void> {
-  const msgSnap = await getDocs(query(messagesColRef(uid, conversationId), limit(500)));
-  const toDelete = msgSnap.docs.filter((d) => !keepIds.has(d.id));
-  if (toDelete.length === 0) return;
-  const batch = writeBatch(db);
-  for (const d of toDelete) {
-    batch.delete(d.ref);
+  const path = getMessagesColPath(uid, conversationId);
+  await assertAuthReadyForUid(uid, 'delete', path);
+  try {
+    const msgSnap = await getDocs(query(messagesColRef(uid, conversationId), limit(500)));
+    const toDelete = msgSnap.docs.filter((d) => !keepIds.has(d.id));
+    if (toDelete.length === 0) return;
+    const batch = writeBatch(db);
+    for (const d of toDelete) {
+      batch.delete(d.ref);
+    }
+    await batch.commit();
+  } catch (error) {
+    const scoped = createScopedError(error, 'delete', path, uid);
+    logFirestoreDiagnostic(scoped, 'delete', path, uid);
+    throw scoped;
   }
-  await batch.commit();
 }
 
 export async function clearAllConversationsFromCloud(uid: string): Promise<void> {
-  const convSnap = await getDocs(query(conversationsColRef(uid), limit(MAX_CONVERSATIONS)));
-  for (const c of convSnap.docs) {
-    await deleteConversationFromCloud(uid, c.id);
+  const path = getConversationsColPath(uid);
+  await assertAuthReadyForUid(uid, 'delete', path);
+  try {
+    const convSnap = await getDocs(query(conversationsColRef(uid), limit(MAX_CONVERSATIONS)));
+    for (const c of convSnap.docs) {
+      await deleteConversationFromCloud(uid, c.id);
+    }
+    // Reset active chat pointer while preserving the user's profile and avatar
+    await setDoc(
+      userDocRef(uid),
+      {
+        uid,
+        lastActiveConversationId: '',
+        updatedAt: Date.now(),
+      },
+      { merge: true }
+    ).catch(() => {
+      // Ignore if user doc was not created yet
+    });
+  } catch (error) {
+    const scoped = createScopedError(error, 'delete', path, uid);
+    logFirestoreDiagnostic(scoped, 'delete', path, uid);
+    throw scoped;
   }
-  // Reset active chat pointer while preserving the user's profile and avatar
-  await setDoc(
-    userDocRef(uid),
-    {
-      uid,
-      lastActiveConversationId: '',
-      updatedAt: Date.now(),
-    },
-    { merge: true }
-  ).catch(() => {
-    // Ignore if user doc was not created yet
-  });
 }
 
 export function formatFirestoreError(error: unknown): string {
-  const errObj = (error ?? {}) as { code?: string; message?: string };
-  const code = errObj.code || '';
-
-  if (code === 'permission-denied') {
-    return 'Cloud sync permission denied. Verify that your Firestore Security Rules allow authenticated users to read and write their own users/{uid}/conversations documents.';
-  }
-  if (code === 'unavailable') {
-    return 'Cloud Firestore is temporarily unavailable or you are offline. Changes are queued locally and will sync when connectivity returns.';
-  }
-  if (code === 'resource-exhausted') {
-    return 'Cloud Firestore quota exceeded. Please try again later or review your Firebase plan.';
-  }
-  if (code === 'unauthenticated') {
-    return 'Your session expired. Please sign in again to sync your conversations.';
-  }
-  return 'Unable to synchronize chats with Cloud Firestore. Check your connection and try again.';
+  const scoped = error as Partial<FirestoreScopedError> | undefined;
+  const context =
+    scoped && scoped.operation && scoped.path
+      ? {
+          operation: scoped.operation,
+          path: scoped.path,
+          projectId: firebaseConfig.projectId,
+          expectedUid: scoped.expectedUid,
+          authUid: scoped.authUid ?? auth.currentUser?.uid ?? null,
+        }
+      : undefined;
+  return formatFirestoreErrorWithContext(error, context);
 }

@@ -72,24 +72,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   // Real-time Firestore profile listener for instant cross-device avatar sync
   useEffect(() => {
-    if (!user) {
-      setProfile(null);
+    if (!user || !authReady) {
+      if (!user) setProfile(null);
       return;
     }
 
-    const unsubscribe = subscribeUserProfile(
-      user.uid,
-      user,
-      (nextProfile) => {
-        setProfile(nextProfile);
-      },
-      () => {
-        // Keep last known profile/auth fallback on transient errors
-      }
-    );
+    let cancelled = false;
+    let unsubscribe: (() => void) | null = null;
 
-    return unsubscribe;
-  }, [user]);
+    void auth.authStateReady().then(() => {
+      if (cancelled || auth.currentUser?.uid !== user.uid) return;
+      unsubscribe = subscribeUserProfile(
+        user.uid,
+        user,
+        (nextProfile) => {
+          if (!cancelled) setProfile(nextProfile);
+        },
+        () => {
+          // Keep last known profile/auth fallback on transient errors
+        }
+      );
+    });
+
+    return () => {
+      cancelled = true;
+      unsubscribe?.();
+    };
+  }, [user, authReady]);
 
   const applyAvatarChange = useCallback(
     (patch: { photoURL: string; photoStoragePath: string; avatarCleared: boolean }) => {

@@ -6,6 +6,7 @@ import type {
   ModelsApiResponse,
   PublicModelId,
 } from '../types/chat.ts';
+import { extractSseDataLines, parseNonStreamChatError } from '../utils/apiErrorHelpers.ts';
 
 export async function fetchAvailableModels(): Promise<ModelsApiResponse> {
   const response = await fetch('/api/models', {
@@ -35,32 +36,44 @@ export async function streamChatCompletion({
 }: StreamChatParams): Promise<void> {
   const response = await fetch('/api/chat', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    credentials: 'same-origin',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream, application/json',
+    },
     body: JSON.stringify({ model, messages }),
     signal,
   });
 
   const contentType = response.headers.get('content-type') || '';
 
-  if (!response.ok || !contentType.includes('text/event-stream')) {
-    let message = 'Unable to generate a response right now. Please try again.';
-    let code = `HTTP_${response.status}`;
-    let retryable = response.status >= 500 || response.status === 429;
-
+  if (!response.ok || !contentType.toLowerCase().includes('text/event-stream')) {
+    let rawBody = '';
     try {
-      const payload = (await response.json()) as {
-        message?: string;
-        code?: string;
-        retryable?: boolean;
-      };
-      if (payload.message) message = payload.message;
-      if (payload.code) code = payload.code;
-      if (typeof payload.retryable === 'boolean') retryable = payload.retryable;
+      rawBody = await response.text();
     } catch {
-      // Fallback to default message when response body is not JSON
+      // Unable to read response body
     }
 
-    onEvent({ type: 'error', code, message, retryable });
+    const parsed = parseNonStreamChatError({
+      status: response.status,
+      contentType,
+      rawBody,
+    });
+
+    console.error('[IGRIS /api/chat]', {
+      status: response.status,
+      contentType,
+      code: parsed.code,
+      bodyPreview: rawBody.slice(0, 200),
+    });
+
+    onEvent({
+      type: 'error',
+      code: parsed.code,
+      message: parsed.message,
+      retryable: parsed.retryable,
+    });
     return;
   }
 
@@ -79,32 +92,39 @@ export async function streamChatCompletion({
   let buffer = '';
   let receivedDone = false;
 
+  const processChunk = (chunk: string) => {
+    const dataLines = extractSseDataLines(chunk);
+    for (const rawJson of dataLines) {
+      try {
+        const event = JSON.parse(rawJson) as ChatStreamEvent;
+        if (event.type === 'done' || event.type === 'error') {
+          receivedDone = true;
+        }
+        onEvent(event);
+      } catch {
+        // Ignore malformed SSE chunk
+      }
+    }
+  };
+
   try {
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
 
       buffer += decoder.decode(value, { stream: true });
-      const chunks = buffer.split('\n\n');
+      const chunks = buffer.split(/\r?\n\r?\n/);
       buffer = chunks.pop() ?? '';
 
       for (const chunk of chunks) {
-        const line = chunk.split('\n').find((entry) => entry.startsWith('data:'));
-        if (!line) continue;
-
-        const rawJson = line.slice(5).trim();
-        if (!rawJson) continue;
-
-        try {
-          const event = JSON.parse(rawJson) as ChatStreamEvent;
-          if (event.type === 'done' || event.type === 'error') {
-            receivedDone = true;
-          }
-          onEvent(event);
-        } catch {
-          // Ignore malformed SSE chunk
-        }
+        processChunk(chunk);
       }
+    }
+
+    // Flush any remaining decoder bytes and trailing SSE event lacking final blank line
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      processChunk(buffer);
     }
 
     if (!receivedDone && !signal.aborted) {
